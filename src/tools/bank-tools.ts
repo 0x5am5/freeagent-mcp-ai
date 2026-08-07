@@ -3,13 +3,13 @@ import type { FreeAgentClient } from '../api/freeagent-client.js';
 import type { FreeAgentBankTransaction } from '../types/freeagent/index.js';
 import { transformBankTransaction } from '../transformers/bank-transformer.js';
 import { handleToolError } from '../utils/error-handler.js';
-import { normalizeCategoryUrl, normalizeInvoiceId, normalizeBillId, normalizeProjectId } from '../utils/validators.js';
+import { idSchema, normalizeCategoryUrl, normalizeInvoiceId, normalizeBillId, normalizeProjectId } from '../utils/validators.js';
 import { FREEAGENT_API_BASE } from '../config.js';
 import { sanitizeInput } from '../utils/sanitizer.js';
 
 // Explain transaction schema
 export const explainTransactionSchema = z.object({
-  transaction_id: z.string().min(1),
+  transaction_id: idSchema,
   category: z.string().min(1),
   description: z.string().optional(),
   dated_on: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
@@ -61,7 +61,7 @@ export async function explainTransaction(
 
 // Match transaction to invoice schema
 export const matchTransactionToInvoiceSchema = z.object({
-  transaction_id: z.string().min(1),
+  transaction_id: idSchema,
   invoice_id: z.string().min(1),
   dated_on: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
 });
@@ -97,7 +97,7 @@ export async function matchTransactionToInvoice(
 
 // Match transaction to bill schema
 export const matchTransactionToBillSchema = z.object({
-  transaction_id: z.string().min(1),
+  transaction_id: idSchema,
   bill_id: z.string().min(1),
   dated_on: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
 });
@@ -140,7 +140,7 @@ const splitItemSchema = z.object({
 });
 
 export const splitTransactionSchema = z.object({
-  transaction_id: z.string().min(1),
+  transaction_id: idSchema,
   splits: z.array(splitItemSchema).min(2),
 });
 
@@ -190,8 +190,8 @@ export async function splitTransaction(
 
 // Unexplain transaction schema
 export const unexplainTransactionSchema = z.object({
-  transaction_id: z.string().min(1),
-  explanation_id: z.string().min(1),
+  transaction_id: idSchema,
+  explanation_id: idSchema,
 });
 
 export type UnexplainTransactionInput = z.infer<typeof unexplainTransactionSchema>;

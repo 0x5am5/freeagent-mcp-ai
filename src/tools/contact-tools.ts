@@ -3,6 +3,7 @@ import type { FreeAgentClient } from '../api/freeagent-client.js';
 import type { FreeAgentContact } from '../types/freeagent/index.js';
 import { transformContact } from '../transformers/contact-transformer.js';
 import { handleToolError } from '../utils/error-handler.js';
+import { idSchema } from '../utils/validators.js';
 import { sanitizeInput } from '../utils/sanitizer.js';
 
 // Create contact schema - requires first_name OR organisation_name
@@ -66,7 +67,7 @@ export async function createContact(
 
 // Update contact schema
 export const updateContactSchema = z.object({
-  contact_id: z.string().min(1),
+  contact_id: idSchema,
   first_name: z.string().optional(),
   last_name: z.string().optional(),
   organisation_name: z.string().optional(),
@@ -127,7 +128,7 @@ export async function updateContact(
 
 // Delete contact schema
 export const deleteContactSchema = z.object({
-  contact_id: z.string().min(1),
+  contact_id: idSchema,
 });
 
 export type DeleteContactInput = z.infer<typeof deleteContactSchema>;

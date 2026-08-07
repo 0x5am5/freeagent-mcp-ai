@@ -3,7 +3,7 @@ import type { FreeAgentClient } from '../api/freeagent-client.js';
 import type { FreeAgentProject, FreeAgentTask, FreeAgentTimeslip } from '../types/freeagent/index.js';
 import { transformProject, transformTask, transformTimeslip } from '../transformers/project-transformer.js';
 import { handleToolError } from '../utils/error-handler.js';
-import { normalizeContactId, normalizeProjectId } from '../utils/validators.js';
+import { idSchema, normalizeContactId, normalizeProjectId } from '../utils/validators.js';
 import { FREEAGENT_API_BASE } from '../config.js';
 import { sanitizeInput } from '../utils/sanitizer.js';
 
@@ -61,7 +61,7 @@ export async function createProject(
 
 // Update project schema
 export const updateProjectSchema = z.object({
-  project_id: z.string().min(1),
+  project_id: idSchema,
   name: z.string().optional(),
   budget: z.number().optional(),
   normal_billing_rate: z.number().optional(),
@@ -151,8 +151,8 @@ export async function createTask(
 // Create timeslip schema
 export const createTimeslipSchema = z.object({
   project_id: z.string().min(1),
-  task_id: z.string().min(1),
-  user_id: z.string().min(1),
+  task_id: idSchema,
+  user_id: idSchema,
   dated_on: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   hours: z.number().positive(),
   comment: z.string().optional(),

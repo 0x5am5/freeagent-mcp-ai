@@ -6,13 +6,12 @@ import { createTokenStore } from './auth/token-store.js';
 import { config } from './config.js';
 
 async function main() {
-  // Create server
-  const { server, getAuthorizationUrl, handleAuthorizationCode, isAuthenticated } =
-    createFreeAgentMcpServer();
-
-  // Load persisted tokens if available
+  // Load persisted tokens, then hand the store to the server so it reuses them
   const tokenStore = createTokenStore(config.tokenEncryptionKey);
   await tokenStore.load();
+
+  const { server, getAuthorizationUrl, isAuthenticated } =
+    createFreeAgentMcpServer(tokenStore);
 
   // Log startup info
   console.error('FreeAgent MCP Server starting...');

@@ -10,7 +10,7 @@ export function transformContact(contact: FreeAgentContact): LLMContact {
     email: contact.email,
     phoneNumber: contact.phone_number,
     accountBalance: parseNumericString(contact.account_balance),
-    status: contact.status,
+    status: contact.status?.toLowerCase() === 'inactive' ? 'Inactive' : 'Active',
     activeProjectsCount: contact.active_projects_count,
     paymentTermsDays: contact.default_payment_terms_in_days,
   };

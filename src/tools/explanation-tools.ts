@@ -3,6 +3,7 @@ import type { FreeAgentClient } from '../api/freeagent-client.js';
 import type { FreeAgentBankTransactionExplanation, FreeAgentAttachment } from '../types/freeagent/index.js';
 import { handleToolError } from '../utils/error-handler.js';
 import {
+  idSchema,
   normalizeBankAccountId,
   normalizeCategoryUrl,
   normalizeInvoiceId,
@@ -104,7 +105,7 @@ export async function listBankTransactionExplanations(
 
 // ========== GET BANK TRANSACTION EXPLANATION ==========
 export const getBankTransactionExplanationSchema = z.object({
-  explanation_id: z.string().min(1).describe('Bank transaction explanation ID'),
+  explanation_id: idSchema.describe('Bank transaction explanation ID (numeric)'),
 });
 
 export type GetBankTransactionExplanationInput = z.infer<typeof getBankTransactionExplanationSchema>;
@@ -128,7 +129,7 @@ export async function getBankTransactionExplanation(
 
 // ========== UPDATE BANK TRANSACTION EXPLANATION ==========
 export const updateBankTransactionExplanationSchema = z.object({
-  explanation_id: z.string().min(1).describe('Bank transaction explanation ID'),
+  explanation_id: idSchema.describe('Bank transaction explanation ID (numeric)'),
   category: z.string().optional().describe('Category ID or URL'),
   description: z.string().optional().describe('Description text'),
   dated_on: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe('Date (YYYY-MM-DD)'),
@@ -200,7 +201,7 @@ export async function updateBankTransactionExplanation(
 
 // ========== DELETE BANK TRANSACTION EXPLANATION ==========
 export const deleteBankTransactionExplanationSchema = z.object({
-  explanation_id: z.string().min(1).describe('Bank transaction explanation ID'),
+  explanation_id: idSchema.describe('Bank transaction explanation ID (numeric)'),
 });
 
 export type DeleteBankTransactionExplanationInput = z.infer<typeof deleteBankTransactionExplanationSchema>;
@@ -222,7 +223,7 @@ export async function deleteBankTransactionExplanation(
 
 // ========== UPLOAD RECEIPT ==========
 export const uploadReceiptSchema = z.object({
-  explanation_id: z.string().min(1).describe('Bank transaction explanation ID'),
+  explanation_id: idSchema.describe('Bank transaction explanation ID (numeric)'),
   file_data: z.string().min(1).describe('Base64-encoded file data'),
   file_name: z.string().min(1).describe('File name with extension (e.g., receipt.pdf)'),
   content_type: z.enum(SUPPORTED_CONTENT_TYPES).describe('MIME type: image/png, image/jpeg, image/gif, application/pdf'),
@@ -295,7 +296,7 @@ const attachmentInputSchema = z.object({
 
 export const createBankTransactionExplanationSchema = z.object({
   bank_account_id: z.string().optional().describe('Bank account ID (required if bank_transaction_id not provided)'),
-  bank_transaction_id: z.string().optional().describe('Bank transaction ID'),
+  bank_transaction_id: idSchema.optional().describe('Bank transaction ID (numeric)'),
   dated_on: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).describe('Date (YYYY-MM-DD)'),
   gross_value: z.number().describe('Gross value'),
   category: z.string().optional().describe('Category ID (required except for transfers, invoice/bill payments)'),
@@ -306,7 +307,7 @@ export const createBankTransactionExplanationSchema = z.object({
   // Type-specific fields
   paid_invoice_id: z.string().optional().describe('Invoice ID for invoice receipt'),
   paid_bill_id: z.string().optional().describe('Bill ID for bill payment'),
-  paid_user_id: z.string().optional().describe('User ID for money to/from user'),
+  paid_user_id: idSchema.optional().describe('User ID for money to/from user (numeric)'),
   transfer_bank_account_id: z.string().optional().describe('Target bank account for transfers'),
 
   // Project rebilling
@@ -315,11 +316,11 @@ export const createBankTransactionExplanationSchema = z.object({
   rebill_factor: z.number().optional().describe('Rebill factor (for markup/price)'),
 
   // Stock
-  stock_item_id: z.string().optional().describe('Stock item ID'),
+  stock_item_id: idSchema.optional().describe('Stock item ID (numeric)'),
   stock_quantity: z.number().int().optional().describe('Stock quantity'),
 
   // Capital asset
-  capital_asset_id: z.string().optional().describe('Capital asset ID for disposal'),
+  capital_asset_id: idSchema.optional().describe('Capital asset ID for disposal (numeric)'),
 
   // Receipt
   receipt_reference: z.string().optional(),

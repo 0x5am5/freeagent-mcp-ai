@@ -44,8 +44,9 @@ export function createTokenStore(encryptionKey?: string): TokenStore {
       const data = JSON.stringify(currentTokens);
       const encrypted = encrypt(data, encryptionKey);
 
-      await mkdir(dirname(TOKEN_FILE_PATH), { recursive: true });
-      await writeFile(TOKEN_FILE_PATH, encrypted, 'utf-8');
+      // Restrict access to the owner only — the file holds OAuth tokens
+      await mkdir(dirname(TOKEN_FILE_PATH), { recursive: true, mode: 0o700 });
+      await writeFile(TOKEN_FILE_PATH, encrypted, { encoding: 'utf-8', mode: 0o600 });
     },
 
     async load(): Promise<void> {

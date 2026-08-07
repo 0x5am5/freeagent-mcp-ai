@@ -3,7 +3,7 @@ import type { FreeAgentClient } from '../api/freeagent-client.js';
 import type { FreeAgentInvoice } from '../types/freeagent/index.js';
 import { transformInvoice } from '../transformers/invoice-transformer.js';
 import { handleToolError } from '../utils/error-handler.js';
-import { normalizeContactId, normalizeProjectId } from '../utils/validators.js';
+import { idSchema, normalizeContactId, normalizeProjectId } from '../utils/validators.js';
 import { FREEAGENT_API_BASE } from '../config.js';
 import { sanitizeInput } from '../utils/sanitizer.js';
 
@@ -77,7 +77,7 @@ export async function createInvoice(
 
 // Update invoice schema
 export const updateInvoiceSchema = z.object({
-  invoice_id: z.string().min(1),
+  invoice_id: idSchema,
   dated_on: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   payment_terms_in_days: z.number().int().positive().optional(),
   comments: z.string().optional(),
@@ -121,7 +121,7 @@ export async function updateInvoice(
 
 // Send invoice schema
 export const sendInvoiceSchema = z.object({
-  invoice_id: z.string().min(1),
+  invoice_id: idSchema,
   email_to: z.string().email().optional(),
 });
 
@@ -149,7 +149,7 @@ export async function sendInvoice(
 
 // Mark invoice as sent schema
 export const markInvoiceSentSchema = z.object({
-  invoice_id: z.string().min(1),
+  invoice_id: idSchema,
 });
 
 export type MarkInvoiceSentInput = z.infer<typeof markInvoiceSentSchema>;
@@ -171,7 +171,7 @@ export async function markInvoiceSent(
 
 // Mark invoice as paid schema
 export const markInvoicePaidSchema = z.object({
-  invoice_id: z.string().min(1),
+  invoice_id: idSchema,
   paid_on: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   amount: z.number().positive().optional(),
 });
@@ -204,7 +204,7 @@ export async function markInvoicePaid(
 
 // Delete invoice schema
 export const deleteInvoiceSchema = z.object({
-  invoice_id: z.string().min(1),
+  invoice_id: idSchema,
 });
 
 export type DeleteInvoiceInput = z.infer<typeof deleteInvoiceSchema>;

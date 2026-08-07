@@ -17,7 +17,7 @@ import {
   createTokenManager,
   generateAuthorizationUrl,
   exchangeCodeForTokens,
-  type TokenManager,
+  type TokenStore,
 } from './auth/index.js';
 import { createFreeAgentClient, type FreeAgentClient } from './api/index.js';
 import { toMcpError } from './utils/error-handler.js';
@@ -38,7 +38,11 @@ export interface FreeAgentMcpServer {
   isAuthenticated: () => boolean;
 }
 
-export function createFreeAgentMcpServer(): FreeAgentMcpServer {
+/**
+ * Creates the FreeAgent MCP server. Pass a pre-loaded token store so that
+ * tokens persisted on disk are reused; otherwise a fresh in-memory store is created.
+ */
+export function createFreeAgentMcpServer(existingTokenStore?: TokenStore): FreeAgentMcpServer {
   const server = new Server(
     {
       name: 'freeagent-mcp-server',
@@ -54,7 +58,7 @@ export function createFreeAgentMcpServer(): FreeAgentMcpServer {
   );
 
   // Initialize auth
-  const tokenStore = createTokenStore(config.tokenEncryptionKey);
+  const tokenStore = existingTokenStore ?? createTokenStore(config.tokenEncryptionKey);
   const tokenManager = createTokenManager(tokenStore);
   let freeAgentClient: FreeAgentClient | null = null;
 
@@ -170,6 +174,15 @@ export function createFreeAgentMcpServer(): FreeAgentMcpServer {
       const segments = path.split('/').filter(Boolean);
       const resourceType = segments[0];
       const resourceId = segments[1];
+
+      // Resource IDs are interpolated into API paths downstream — only numeric IDs
+      // (or the literal 'me' for the current user) are safe to pass through
+      if (resourceId && resourceId !== 'me' && !/^\d+$/.test(resourceId)) {
+        throw new McpError(
+          ErrorCode.InvalidParams,
+          `Invalid resource ID: ${resourceId}. Must be a numeric ID.`
+        );
+      }
 
       switch (resourceType) {
         case 'company':

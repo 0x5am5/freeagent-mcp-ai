@@ -3,7 +3,7 @@ import type { FreeAgentClient } from '../api/freeagent-client.js';
 import type { FreeAgentBill } from '../types/freeagent/index.js';
 import { transformBill } from '../transformers/bill-transformer.js';
 import { handleToolError } from '../utils/error-handler.js';
-import { normalizeContactId, normalizeCategoryUrl, normalizeProjectId } from '../utils/validators.js';
+import { idSchema, normalizeContactId, normalizeCategoryUrl, normalizeProjectId } from '../utils/validators.js';
 import { FREEAGENT_API_BASE } from '../config.js';
 import { sanitizeInput } from '../utils/sanitizer.js';
 
@@ -71,7 +71,7 @@ export async function createBill(
 
 // Update bill schema
 export const updateBillSchema = z.object({
-  bill_id: z.string().min(1),
+  bill_id: idSchema,
   reference: z.string().optional(),
   dated_on: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   due_on: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
@@ -122,7 +122,7 @@ export async function updateBill(
 
 // Delete bill schema
 export const deleteBillSchema = z.object({
-  bill_id: z.string().min(1),
+  bill_id: idSchema,
 });
 
 export type DeleteBillInput = z.infer<typeof deleteBillSchema>;

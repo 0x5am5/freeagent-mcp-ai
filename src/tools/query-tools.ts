@@ -84,7 +84,9 @@ export async function getBankSummary(
   try {
     const validated = getBankSummarySchema.parse(input);
 
-    const accounts = await getBankAccounts(client, { view: validated.view });
+    const accounts = await getBankAccounts(client, {
+      view: validated.view === 'standard' ? 'standard_bank_accounts' : validated.view,
+    });
     const activeAccounts = accounts.filter((acc) => acc.status === 'Active');
 
     // Group by currency
