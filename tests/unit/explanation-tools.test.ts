@@ -1,4 +1,7 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 // Mock config before importing modules that depend on it
 vi.mock('../../src/config.js', () => ({
@@ -407,6 +410,69 @@ describe('Explanation Tools Functions', () => {
         success: true,
         message: 'Bank transaction explanation deleted',
       });
+    });
+  });
+
+  describe('uploadReceipt from file_path', () => {
+    const pdf = Buffer.concat([Buffer.from('%PDF-1.4\n'), Buffer.alloc(60_000, 0xe9)]);
+    const stored = {
+      ...sampleExplanation,
+      attachment: { file_name: 'r.pdf', content_type: 'application/pdf', file_size: pdf.length, content_src: 'https://files.example/r.pdf' },
+    };
+    let dir: string;
+    let file: string;
+
+    beforeEach(async () => {
+      dir = await mkdtemp(join(tmpdir(), 'receipt-'));
+      file = join(dir, 'r.pdf');
+      await writeFile(file, pdf);
+    });
+    afterEach(async () => {
+      vi.unstubAllGlobals();
+      await rm(dir, { recursive: true, force: true });
+    });
+
+    const clientFor = (existing: unknown = { ...sampleExplanation, attachment: undefined }) =>
+      createMockClient({
+        get: vi.fn().mockResolvedValue({ bank_transaction_explanation: existing }),
+        put: vi.fn().mockResolvedValue({ bank_transaction_explanation: stored }),
+      });
+
+    it('sends the exact bytes, changes nothing else, and verifies the stored copy', async () => {
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(pdf)));
+      const client = clientFor();
+      const result = await uploadReceipt(client, { explanation_id: '123', file_path: file });
+      const body = vi.mocked(client.put).mock.calls[0]![1] as any;
+      expect(Object.keys(body.bank_transaction_explanation)).toEqual(['attachment']);
+      const sent = body.bank_transaction_explanation.attachment;
+      expect(Buffer.from(sent.data, 'base64').equals(pdf)).toBe(true);
+      expect(sent.file_name).toBe('r.pdf');
+      expect(sent.content_type).toBe('application/pdf');
+      expect(result).toMatchObject({ verification: { verified: true } });
+    });
+
+    it('reports a same-size but corrupted stored copy', async () => {
+      const bad = Buffer.from(pdf);
+      bad[4000] = 0;
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(bad)));
+      const result = await uploadReceipt(clientFor(), { explanation_id: '123', file_path: file });
+      expect(result).toMatchObject({ verification: { verified: false } });
+    });
+
+    it('refuses files that are not receipts, relative paths and existing attachments', async () => {
+      const secret = join(dir, 'fake.pdf');
+      await writeFile(secret, 'API_KEY=abc');
+      for (const [client, path] of [[clientFor(), secret], [clientFor(), 'r.pdf'], [clientFor(stored), file]] as const) {
+        await expect(uploadReceipt(client, { explanation_id: '123', file_path: path })).rejects.toThrow();
+        expect(client.put).not.toHaveBeenCalled();
+      }
+    });
+
+    it('needs exactly one of file_path and file_data', async () => {
+      await expect(uploadReceipt(clientFor(), { explanation_id: '123' })).rejects.toThrow();
+      await expect(
+        uploadReceipt(clientFor(), { explanation_id: '123', file_path: file, file_data: 'SGk=' })
+      ).rejects.toThrow();
     });
   });
 

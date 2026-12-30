@@ -1,3 +1,6 @@
+import { createHash } from 'node:crypto';
+import { readFile, stat } from 'node:fs/promises';
+import { basename, isAbsolute } from 'node:path';
 import { z } from 'zod';
 import type { FreeAgentClient } from '../api/freeagent-client.js';
 import type { FreeAgentBankTransactionExplanation, FreeAgentAttachment } from '../types/freeagent/index.js';
@@ -24,6 +27,59 @@ const SUPPORTED_CONTENT_TYPES = [
   'application/x-pdf',
   'application/pdf',
 ] as const;
+
+const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024;
+
+// Work out the type from the file's leading bytes, so that file_path can only
+// ever send real receipts (PDFs and images) and not arbitrary files from disk.
+function detectContentType(data: Buffer): (typeof SUPPORTED_CONTENT_TYPES)[number] | undefined {
+  if (data.subarray(0, 5).toString('latin1') === '%PDF-') return 'application/pdf';
+  if (data.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return 'image/png';
+  if (data.subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff]))) return 'image/jpeg';
+  if (/^GIF8[79]a$/.test(data.subarray(0, 6).toString('latin1'))) return 'image/gif';
+  return undefined;
+}
+
+async function readReceiptFile(filePath: string) {
+  if (!isAbsolute(filePath)) {
+    throw new Error('file_path must be an absolute path');
+  }
+  const info = await stat(filePath);
+  if (!info.isFile()) {
+    throw new Error('file_path is not a file');
+  }
+  if (info.size > MAX_ATTACHMENT_BYTES) {
+    throw new Error('File size exceeds 5MB limit');
+  }
+  const data = await readFile(filePath);
+  const contentType = detectContentType(data);
+  if (!contentType) {
+    throw new Error('file_path must be a PDF, PNG, JPEG or GIF');
+  }
+  return { data, contentType };
+}
+
+const sha256 = (data: Uint8Array) => createHash('sha256').update(data).digest('hex');
+
+// Download the stored attachment and compare it with what was sent.
+// The upload has already happened, so a failed check is reported, not thrown.
+async function verifyAttachment(contentSrc: string | undefined, expected: string) {
+  if (!contentSrc) {
+    return { verified: false, sha256: expected, reason: 'FreeAgent returned no download link' };
+  }
+  try {
+    const response = await fetch(contentSrc, { signal: AbortSignal.timeout(30_000) });
+    if (!response.ok) {
+      return { verified: false, sha256: expected, reason: `Download returned HTTP ${response.status}` };
+    }
+    const stored = sha256(new Uint8Array(await response.arrayBuffer()));
+    return stored === expected
+      ? { verified: true, sha256: expected }
+      : { verified: false, sha256: expected, stored_sha256: stored, reason: 'Stored file differs from the original' };
+  } catch {
+    return { verified: false, sha256: expected, reason: 'Could not download the stored file' };
+  }
+}
 
 // Transform explanation for LLM consumption
 function transformExplanation(explanation: FreeAgentBankTransactionExplanation) {
@@ -224,9 +280,10 @@ export async function deleteBankTransactionExplanation(
 // ========== UPLOAD RECEIPT ==========
 export const uploadReceiptSchema = z.object({
   explanation_id: idSchema.describe('Bank transaction explanation ID (numeric)'),
-  file_data: z.string().min(1).describe('Base64-encoded file data'),
-  file_name: z.string().min(1).describe('File name with extension (e.g., receipt.pdf)'),
-  content_type: z.enum(SUPPORTED_CONTENT_TYPES).describe('MIME type: image/png, image/jpeg, image/gif, application/pdf'),
+  file_path: z.string().min(1).optional().describe('Preferred: absolute path to the file on the machine running this server. The upload is checked by checksum. Use instead of file_data'),
+  file_data: z.string().min(1).optional().describe('Base64-encoded file data. Only for small files that are not on disk'),
+  file_name: z.string().min(1).optional().describe('File name with extension (e.g., receipt.pdf). Required with file_data; defaults to the name in file_path'),
+  content_type: z.enum(SUPPORTED_CONTENT_TYPES).optional().describe('MIME type: image/png, image/jpeg, image/gif, application/pdf. Required with file_data; detected for file_path'),
   description: z.string().optional().describe('Description of the attachment'),
 });
 
@@ -239,24 +296,49 @@ export async function uploadReceipt(
   try {
     const validated = uploadReceiptSchema.parse(input);
 
-    // Validate file size (max 5MB)
-    const fileSize = Buffer.from(validated.file_data, 'base64').length;
-    if (fileSize > 5 * 1024 * 1024) {
-      throw new Error('File size exceeds 5MB limit');
+    if (!!validated.file_path === !!validated.file_data) {
+      throw new Error('Provide either file_path or file_data, not both');
     }
 
-    const attachmentData: Record<string, unknown> = {
-      data: validated.file_data,
-      file_name: validated.file_name,
-      content_type: validated.content_type,
-    };
+    const path = `/bank_transaction_explanations/${validated.explanation_id}`;
+    let expectedHash: string | undefined;
+    let attachmentData: Record<string, unknown>;
+
+    if (validated.file_path) {
+      const file = await readReceiptFile(validated.file_path);
+
+      // FreeAgent silently ignores an upload when an attachment already exists
+      const current = await client.get<{ bank_transaction_explanation: FreeAgentBankTransactionExplanation }>(path);
+      if (current.bank_transaction_explanation.attachment) {
+        throw new Error('This explanation already has an attachment. Remove it in FreeAgent first');
+      }
+
+      expectedHash = sha256(file.data);
+      attachmentData = {
+        data: file.data.toString('base64'),
+        file_name: validated.file_name ?? basename(validated.file_path),
+        content_type: file.contentType,
+      };
+    } else {
+      if (!validated.file_name || !validated.content_type) {
+        throw new Error('file_name and content_type are required with file_data');
+      }
+      if (Buffer.from(validated.file_data!, 'base64').length > MAX_ATTACHMENT_BYTES) {
+        throw new Error('File size exceeds 5MB limit');
+      }
+      attachmentData = {
+        data: validated.file_data,
+        file_name: validated.file_name,
+        content_type: validated.content_type,
+      };
+    }
 
     if (validated.description) {
       attachmentData['description'] = sanitizeInput(validated.description);
     }
 
     const response = await client.put<{ bank_transaction_explanation: FreeAgentBankTransactionExplanation }>(
-      `/bank_transaction_explanations/${validated.explanation_id}`,
+      path,
       {
         bank_transaction_explanation: {
           attachment: attachmentData,
@@ -264,7 +346,11 @@ export async function uploadReceipt(
       }
     );
 
-    return transformExplanation(response.bank_transaction_explanation);
+    const result = transformExplanation(response.bank_transaction_explanation);
+    if (!expectedHash) {
+      return result;
+    }
+    return { ...result, verification: await verifyAttachment(result.attachment?.content_src, expectedHash) };
   } catch (error) {
     handleToolError(error, 'upload_receipt');
   }
