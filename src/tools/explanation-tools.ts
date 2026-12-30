@@ -105,14 +105,50 @@ function transformExplanation(explanation: FreeAgentBankTransactionExplanation) 
     ec_status: explanation.ec_status,
     marked_for_review: explanation.marked_for_review,
     is_locked: explanation.is_locked,
-    has_attachment: !!explanation.attachment,
-    attachment: explanation.attachment ? {
-      file_name: explanation.attachment.file_name,
-      content_type: explanation.attachment.content_type,
-      file_size: explanation.attachment.file_size,
-      description: explanation.attachment.description,
-      content_src: explanation.attachment.content_src,
-    } : undefined,
+    has_attachment: !!explanation.attachments?.length,
+    attachment_count: explanation.attachments?.length ?? 0,
+  };
+}
+
+function transformAttachment(attachment: FreeAgentAttachment) {
+  return {
+    id: attachment.url ? extractId(attachment.url) : undefined,
+    file_name: attachment.file_name,
+    content_type: attachment.content_type,
+    file_size: attachment.file_size,
+    description: attachment.description,
+    content_src: attachment.content_src,
+  };
+}
+
+const attachmentsPath = (explanationId: string) => `/bank_transaction_explanations/${explanationId}/attachments`;
+
+// Since 1 December 2026 FreeAgent only accepts attachments through this
+// endpoint. Sent as part of an explanation, they are ignored without an error.
+async function addAttachment(
+  client: FreeAgentClient,
+  explanationId: string,
+  attachment: { data: string; file_name: string; content_type: string; description?: string }
+) {
+  const path = attachmentsPath(explanationId);
+  const bytes = Buffer.from(attachment.data, 'base64');
+
+  const before = (await client.get<{ attachments?: FreeAgentAttachment[] }>(path)).attachments ?? [];
+  if (before.some((a) => a.file_name === attachment.file_name && a.file_size === bytes.length)) {
+    throw new Error(`${attachment.file_name} is already attached to this explanation`);
+  }
+
+  const response = await client.post<{ attachments?: FreeAgentAttachment[] }>(path, { attachments: [attachment] });
+  const known = new Set(before.map((a) => a.url));
+  const added = (response.attachments ?? []).find((a) => !known.has(a.url));
+  if (!added) {
+    throw new Error('FreeAgent accepted the request but did not add the attachment');
+  }
+
+  return {
+    attachment: transformAttachment(added),
+    attachment_count: response.attachments!.length,
+    verification: await verifyAttachment(added.content_src, sha256(bytes)),
   };
 }
 
@@ -177,7 +213,12 @@ export async function getBankTransactionExplanation(
       `/bank_transaction_explanations/${validated.explanation_id}`
     );
 
-    return transformExplanation(response.bank_transaction_explanation);
+    const result = transformExplanation(response.bank_transaction_explanation);
+    if (!result.has_attachment) {
+      return result;
+    }
+    const details = await client.get<{ attachments?: FreeAgentAttachment[] }>(attachmentsPath(validated.explanation_id));
+    return { ...result, attachments: (details.attachments ?? []).map(transformAttachment) };
   } catch (error) {
     handleToolError(error, 'get_bank_transaction_explanation');
   }
@@ -300,57 +341,30 @@ export async function uploadReceipt(
       throw new Error('Provide either file_path or file_data, not both');
     }
 
-    const path = `/bank_transaction_explanations/${validated.explanation_id}`;
-    let expectedHash: string | undefined;
-    let attachmentData: Record<string, unknown>;
+    const description = validated.description ? sanitizeInput(validated.description) : undefined;
 
     if (validated.file_path) {
       const file = await readReceiptFile(validated.file_path);
-
-      // FreeAgent silently ignores an upload when an attachment already exists
-      const current = await client.get<{ bank_transaction_explanation: FreeAgentBankTransactionExplanation }>(path);
-      if (current.bank_transaction_explanation.attachment) {
-        throw new Error('This explanation already has an attachment. Remove it in FreeAgent first');
-      }
-
-      expectedHash = sha256(file.data);
-      attachmentData = {
+      return await addAttachment(client, validated.explanation_id, {
         data: file.data.toString('base64'),
         file_name: validated.file_name ?? basename(validated.file_path),
         content_type: file.contentType,
-      };
-    } else {
-      if (!validated.file_name || !validated.content_type) {
-        throw new Error('file_name and content_type are required with file_data');
-      }
-      if (Buffer.from(validated.file_data!, 'base64').length > MAX_ATTACHMENT_BYTES) {
-        throw new Error('File size exceeds 5MB limit');
-      }
-      attachmentData = {
-        data: validated.file_data,
-        file_name: validated.file_name,
-        content_type: validated.content_type,
-      };
+        description,
+      });
     }
 
-    if (validated.description) {
-      attachmentData['description'] = sanitizeInput(validated.description);
+    if (!validated.file_name || !validated.content_type) {
+      throw new Error('file_name and content_type are required with file_data');
     }
-
-    const response = await client.put<{ bank_transaction_explanation: FreeAgentBankTransactionExplanation }>(
-      path,
-      {
-        bank_transaction_explanation: {
-          attachment: attachmentData,
-        },
-      }
-    );
-
-    const result = transformExplanation(response.bank_transaction_explanation);
-    if (!expectedHash) {
-      return result;
+    if (Buffer.from(validated.file_data!, 'base64').length > MAX_ATTACHMENT_BYTES) {
+      throw new Error('File size exceeds 5MB limit');
     }
-    return { ...result, verification: await verifyAttachment(result.attachment?.content_src, expectedHash) };
+    return await addAttachment(client, validated.explanation_id, {
+      data: validated.file_data!,
+      file_name: validated.file_name,
+      content_type: validated.content_type,
+      description,
+    });
   } catch (error) {
     handleToolError(error, 'upload_receipt');
   }
@@ -517,13 +531,6 @@ export async function createBankTransactionExplanation(
       if (fileSize > 5 * 1024 * 1024) {
         throw new Error('Attachment file size exceeds 5MB limit');
       }
-
-      explanationData['attachment'] = {
-        data: validated.attachment.file_data,
-        file_name: validated.attachment.file_name,
-        content_type: validated.attachment.content_type,
-        description: validated.attachment.description ? sanitizeInput(validated.attachment.description) : undefined,
-      };
     }
 
     const response = await client.post<{ bank_transaction_explanation: FreeAgentBankTransactionExplanation }>(
@@ -531,7 +538,24 @@ export async function createBankTransactionExplanation(
       { bank_transaction_explanation: explanationData }
     );
 
-    return transformExplanation(response.bank_transaction_explanation);
+    const result = transformExplanation(response.bank_transaction_explanation);
+    if (!validated.attachment) {
+      return result;
+    }
+
+    // The explanation now exists, so report a failed attachment rather than
+    // throwing, which would invite a retry and a duplicate explanation.
+    try {
+      const added = await addAttachment(client, result.id, {
+        data: validated.attachment.file_data,
+        file_name: validated.attachment.file_name,
+        content_type: validated.attachment.content_type,
+        description: validated.attachment.description ? sanitizeInput(validated.attachment.description) : undefined,
+      });
+      return { ...result, has_attachment: true, ...added };
+    } catch (error) {
+      return { ...result, attachment_error: error instanceof Error ? error.message : 'Attachment failed' };
+    }
   } catch (error) {
     handleToolError(error, 'create_bank_transaction_explanation');
   }

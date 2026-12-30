@@ -63,14 +63,16 @@ const sampleExplanation: FreeAgentBankTransactionExplanation = {
   ec_status: 'UK/Non-EC',
   marked_for_review: false,
   is_locked: false,
-  attachment: {
-    file_name: 'receipt.pdf',
-    content_type: 'application/pdf',
-    file_size: 12345,
-    content_src: 'https://files.freeagent.com/...',
-    description: 'Receipt',
-  },
+  attachments: [{ url: 'https://api.freeagent.com/v2/attachments/3' }],
 };
+
+const storedAttachment = (id: number, file_name: string, file_size: number) => ({
+  url: `https://api.freeagent.com/v2/attachments/${id}`,
+  content_src: `https://files.example/${id}`,
+  content_type: 'application/pdf',
+  file_name,
+  file_size,
+});
 
 describe('Explanation Tools Schemas', () => {
   describe('listBankTransactionExplanationsSchema', () => {
@@ -330,7 +332,11 @@ describe('Explanation Tools Functions', () => {
   describe('getBankTransactionExplanation', () => {
     it('fetches single explanation and transforms it', async () => {
       const mockClient = createMockClient({
-        get: vi.fn().mockResolvedValue({ bank_transaction_explanation: sampleExplanation }),
+        get: vi.fn().mockImplementation(async (path: string) =>
+          path.endsWith('/attachments')
+            ? { attachments: [storedAttachment(3, 'receipt.pdf', 12345)] }
+            : { bank_transaction_explanation: sampleExplanation }
+        ),
       });
 
       const result = await getBankTransactionExplanation(mockClient, {
@@ -342,10 +348,8 @@ describe('Explanation Tools Functions', () => {
         id: '123',
         type: 'Payment',
         has_attachment: true,
-        attachment: {
-          file_name: 'receipt.pdf',
-          content_type: 'application/pdf',
-        },
+        attachment_count: 1,
+        attachments: [{ id: '3', file_name: 'receipt.pdf', file_size: 12345 }],
       });
     });
   });
@@ -415,10 +419,8 @@ describe('Explanation Tools Functions', () => {
 
   describe('uploadReceipt from file_path', () => {
     const pdf = Buffer.concat([Buffer.from('%PDF-1.4\n'), Buffer.alloc(60_000, 0xe9)]);
-    const stored = {
-      ...sampleExplanation,
-      attachment: { file_name: 'r.pdf', content_type: 'application/pdf', file_size: pdf.length, content_src: 'https://files.example/r.pdf' },
-    };
+    const other = storedAttachment(3, 'other.pdf', 10);
+    const stored = storedAttachment(4, 'r.pdf', pdf.length);
     let dir: string;
     let file: string;
 
@@ -432,23 +434,26 @@ describe('Explanation Tools Functions', () => {
       await rm(dir, { recursive: true, force: true });
     });
 
-    const clientFor = (existing: unknown = { ...sampleExplanation, attachment: undefined }) =>
+    const clientFor = (before: unknown[] = [other], after: unknown[] = [other, stored]) =>
       createMockClient({
-        get: vi.fn().mockResolvedValue({ bank_transaction_explanation: existing }),
-        put: vi.fn().mockResolvedValue({ bank_transaction_explanation: stored }),
+        get: vi.fn().mockResolvedValue({ attachments: before }),
+        post: vi.fn().mockResolvedValue({ attachments: after }),
       });
 
-    it('sends the exact bytes, changes nothing else, and verifies the stored copy', async () => {
+    it('sends the exact bytes to the attachments endpoint and verifies the new copy', async () => {
       vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(pdf)));
       const client = clientFor();
       const result = await uploadReceipt(client, { explanation_id: '123', file_path: file });
-      const body = vi.mocked(client.put).mock.calls[0]![1] as any;
-      expect(Object.keys(body.bank_transaction_explanation)).toEqual(['attachment']);
-      const sent = body.bank_transaction_explanation.attachment;
+      expect(client.put).not.toHaveBeenCalled();
+      const [path, body] = vi.mocked(client.post).mock.calls[0]! as [string, any];
+      expect(path).toBe('/bank_transaction_explanations/123/attachments');
+      expect(body.attachments).toHaveLength(1);
+      const sent = body.attachments[0];
       expect(Buffer.from(sent.data, 'base64').equals(pdf)).toBe(true);
       expect(sent.file_name).toBe('r.pdf');
       expect(sent.content_type).toBe('application/pdf');
-      expect(result).toMatchObject({ verification: { verified: true } });
+      expect(fetch).toHaveBeenCalledWith(stored.content_src, expect.anything());
+      expect(result).toMatchObject({ attachment: { id: '4' }, attachment_count: 2, verification: { verified: true } });
     });
 
     it('reports a same-size but corrupted stored copy', async () => {
@@ -459,13 +464,19 @@ describe('Explanation Tools Functions', () => {
       expect(result).toMatchObject({ verification: { verified: false } });
     });
 
-    it('refuses files that are not receipts, relative paths and existing attachments', async () => {
+    it('refuses files that are not receipts, relative paths and duplicates', async () => {
       const secret = join(dir, 'fake.pdf');
       await writeFile(secret, 'API_KEY=abc');
-      for (const [client, path] of [[clientFor(), secret], [clientFor(), 'r.pdf'], [clientFor(stored), file]] as const) {
+      for (const [client, path] of [[clientFor(), secret], [clientFor(), 'r.pdf'], [clientFor([stored]), file]] as const) {
         await expect(uploadReceipt(client, { explanation_id: '123', file_path: path })).rejects.toThrow();
-        expect(client.put).not.toHaveBeenCalled();
+        expect(client.post).not.toHaveBeenCalled();
       }
+    });
+
+    it('fails when FreeAgent accepts the request but stores nothing', async () => {
+      await expect(
+        uploadReceipt(clientFor([other], [other]), { explanation_id: '123', file_path: file })
+      ).rejects.toThrow('did not add the attachment');
     });
 
     it('needs exactly one of file_path and file_data', async () => {
@@ -477,32 +488,21 @@ describe('Explanation Tools Functions', () => {
   });
 
   describe('uploadReceipt', () => {
-    it('uploads attachment via PUT', async () => {
+    it('uploads base64 data through the attachments endpoint', async () => {
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('Hello World')));
       const mockClient = createMockClient({
-        put: vi.fn().mockResolvedValue({ bank_transaction_explanation: sampleExplanation }),
+        get: vi.fn().mockResolvedValue({ attachments: [] }),
+        post: vi.fn().mockResolvedValue({ attachments: [storedAttachment(3, 'receipt.pdf', 11)] }),
       });
+      const attachment = { file_name: 'receipt.pdf', content_type: 'application/pdf' as const, description: 'Supplies' };
 
-      const result = await uploadReceipt(mockClient, {
-        explanation_id: '123',
-        file_data: 'SGVsbG8gV29ybGQ=',
-        file_name: 'receipt.pdf',
-        content_type: 'application/pdf',
-        description: 'Receipt for office supplies',
+      const result = await uploadReceipt(mockClient, { explanation_id: '123', file_data: 'SGVsbG8gV29ybGQ=', ...attachment });
+      vi.unstubAllGlobals();
+
+      expect(mockClient.post).toHaveBeenCalledWith('/bank_transaction_explanations/123/attachments', {
+        attachments: [{ data: 'SGVsbG8gV29ybGQ=', ...attachment }],
       });
-
-      expect(mockClient.put).toHaveBeenCalledWith(
-        '/bank_transaction_explanations/123',
-        {
-          bank_transaction_explanation: {
-            attachment: {
-              data: 'SGVsbG8gV29ybGQ=',
-              file_name: 'receipt.pdf',
-              content_type: 'application/pdf',
-              description: 'Receipt for office supplies',
-            },
-          },
-        }
-      );
+      expect(result).toMatchObject({ verification: { verified: true } });
     });
 
     it('rejects files over 5MB', async () => {
@@ -595,37 +595,25 @@ describe('Explanation Tools Functions', () => {
       );
     });
 
-    it('creates explanation with attachment', async () => {
-      const mockClient = createMockClient({
-        post: vi.fn().mockResolvedValue({ bank_transaction_explanation: sampleExplanation }),
-      });
-
-      await createBankTransactionExplanation(mockClient, {
+    it('creates the explanation, then attaches the file, and reports a failed attachment', async () => {
+      const input = {
         bank_account_id: '12345',
         dated_on: '2024-01-15',
         gross_value: 99.99,
         category: '285',
-        attachment: {
-          file_data: 'SGVsbG8=',
-          file_name: 'receipt.pdf',
-          content_type: 'application/pdf',
-          description: 'Receipt',
-        },
-      });
+        attachment: { file_data: 'SGVsbG8=', file_name: 'receipt.pdf', content_type: 'application/pdf' as const },
+      };
+      const post = vi
+        .fn()
+        .mockResolvedValueOnce({ bank_transaction_explanation: { ...sampleExplanation, attachments: [] } })
+        .mockRejectedValueOnce(new Error('upload failed'));
+      const client = createMockClient({ get: vi.fn().mockResolvedValue({ attachments: [] }), post });
 
-      expect(mockClient.post).toHaveBeenCalledWith(
-        '/bank_transaction_explanations',
-        {
-          bank_transaction_explanation: expect.objectContaining({
-            attachment: {
-              data: 'SGVsbG8=',
-              file_name: 'receipt.pdf',
-              content_type: 'application/pdf',
-              description: 'Receipt',
-            },
-          }),
-        }
-      );
+      const result = await createBankTransactionExplanation(client, input);
+
+      expect(post.mock.calls[0]![1].bank_transaction_explanation).not.toHaveProperty('attachment');
+      expect(post.mock.calls[1]![0]).toBe('/bank_transaction_explanations/123/attachments');
+      expect(result).toMatchObject({ id: '123', attachment_error: 'upload failed' });
     });
 
     it('rejects when neither bank_account_id nor bank_transaction_id provided', async () => {

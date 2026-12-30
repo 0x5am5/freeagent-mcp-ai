@@ -136,6 +136,7 @@ export interface FreeAgentBankAccount {
 export interface FreeAgentAttachment {
   url?: string;
   content_src?: string;
+  expires_at?: string;
   content_type?: string;
   file_name?: string;
   file_size?: number;
@@ -172,7 +173,8 @@ export interface FreeAgentBankTransactionExplanation {
   marked_for_review?: boolean;
   is_locked?: boolean;
   locked_attributes?: string[];
-  attachment?: FreeAgentAttachment;
+  /** Only `url` is returned here; use the attachments endpoint for details. */
+  attachments?: FreeAgentAttachment[];
   bank_account?: string;
   bank_transaction?: string;
   created_at?: string;
